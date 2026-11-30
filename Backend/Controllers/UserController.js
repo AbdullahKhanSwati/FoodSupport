@@ -101,7 +101,7 @@ export const loginUser = async (req, res) => {
     }
 
     // Compare password
-    const isMatch = comparePassword(password, user.password);
+    const isMatch = await comparePassword(password, user.password);
     if (!isMatch) {
       return res.status(401).json({
         success: false,
