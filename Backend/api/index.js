@@ -38,6 +38,7 @@ import UserRoutes from "../Routes/UserRoutes.js"
 import safeFoodRoutes from "../Routes/SafeFoodRoutes.js";
 import routineRoutes from "../Routes/routineRoutes.js";
 import aiRoutes from "../Routes/aiRoutes.js";
+import pantryRoutes from "../Routes/PantryRoutes.js";
 
 dotenv.config();
 
@@ -59,6 +60,7 @@ app.use("/api/v1/users", UserRoutes);
 app.use("/api/v1/safe-foods", safeFoodRoutes);
 app.use("/api/v1/routines", routineRoutes);
 app.use("/api/v1/ai", aiRoutes);
+app.use("/api/v1/pantry", pantryRoutes);
 
 // ================= 404 HANDLER =================
 app.use((req, res) => {

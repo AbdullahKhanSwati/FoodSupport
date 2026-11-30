@@ -1,6 +1,7 @@
 import User from "../Models/User.js";
 import SafeFood from "../Models/SafeFood.js";
 import Routine from "../Models/Routine.js";
+import PantryItem from "../Models/PantryItem.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { hashPassword, comparePassword } from "../Helpers/AuthHelper.js";
@@ -290,6 +291,7 @@ export const deleteOwnAccount = async (req, res) => {
     // Remove the user's data along with the account (App Store requirement)
     await SafeFood.deleteMany({ userId });
     await Routine.deleteMany({ userId });
+    await PantryItem.deleteMany({ userId });
     await user.deleteOne();
 
     return res.status(200).json({

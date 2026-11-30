@@ -9,7 +9,11 @@ try {
     req.user=decode;
     next();
 } catch (error) {
-    console.log(error);
+    // Without a response here the request would hang until the platform times it out
+    return res.status(401).json({
+        success:false,
+        message:"Please log in again"
+    });
 }
 
 }

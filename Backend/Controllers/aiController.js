@@ -1,26 +1,65 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import SafeFood from '../Models/SafeFood.js';
+import PantryItem from '../Models/PantryItem.js';
 
-// Configure our system prompt
 const SYSTEM_PROMPT = `
-You are a compassionate, gentle food-support assistant for someone who might be struggling with eating or looking for safe foods.
-The user wants exactly 8 food suggestions based perfectly on their parameters.
-You will also be provided with the user's list of previously saved "safe foods", — foods they already trust and enjoy.
-Use these saved foods as strong inspiration: recommend foods that share similar ingredients, textures, flavor profiles, preparation styles, or emotional feel as the saved ones.
-Do NOT simply repeat the saved foods — suggest NEW foods that feel familiar and comfortable given what they already eat.
-If the user has no saved foods yet, base suggestions purely on their chosen parameters.
-Return ONLY valid JSON. No markdown backticks, no conversational text.
-Format exactly as:
-[
-  {
-    "name": "Food Name",
-    "description": "A very brief, gentle description making it sound manageable.",
-    "recipe": "A detailed, step-by-step comprehensive recipe including ingredients and preparation instructions.",
-    "type": "Solid/Liquid/Soft/etc",
-    "temperature": "Hot/Cold/Warm/Frozen/etc"
-  }
-]
+You are a compassionate, gentle food-support assistant for someone who may struggle with eating, sensory needs or executive dysfunction around food.
+You receive the user's answers about how they feel right now, their saved "safe foods" (foods they already trust) and the food they have at home (their pantry).
+
+Your two jobs:
+1. safeFoodMatches: pick the user's saved safe foods that they can make RIGHT NOW with what is in their pantry.
+   - Only include a safe food if its main ingredients are in the pantry. Assume basic staples (water, salt, pepper, cooking oil, common spices) are available.
+   - Use the safe food's id exactly as given (for example "S3").
+   - List the pantry items it uses in "usesPantry", spelled as in the pantry list.
+   - Put the ones that best fit the user's answers first.
+   - If the pantry is empty, or no safe food can be made, return an empty array.
+2. suggestions: suggest NEW foods (not already in the safe foods list) that fit the user's answers.
+   - If the user has pantry items, build each suggestion mainly from those items and keep extra ingredients to a minimum.
+   - Make them feel familiar and comfortable for someone who eats the saved safe foods (similar textures, flavours and effort level).
+   - Keep descriptions short and gentle, and make preparation feel manageable.
+   - Give a detailed step-by-step recipe with ingredients.
 `;
+
+const RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    safeFoodMatches: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          usesPantry: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: ['id', 'usesPantry'],
+      },
+    },
+    suggestions: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          description: { type: Type.STRING },
+          recipe: { type: Type.STRING },
+          type: { type: Type.STRING },
+          temperature: { type: Type.STRING },
+          usesPantry: { type: Type.ARRAY, items: { type: Type.STRING } },
+          extraIngredients: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: ['name', 'description', 'recipe', 'type', 'temperature', 'usesPantry', 'extraIngredients'],
+      },
+    },
+  },
+  required: ['safeFoodMatches', 'suggestions'],
+};
+
+const describeSafeFood = (food, index) => {
+  const details = [food.type, food.temperature, food.mealSize].filter(Boolean).join(', ');
+  const description = food.description ? ` — ${food.description}` : '';
+  const recipe = food.recipe ? ` Recipe: ${food.recipe.slice(0, 300)}` : '';
+  return `S${index + 1}. ${food.name} (${details})${description}${recipe}`;
+};
 
 export const getFoodSuggestions = async (req, res) => {
   try {
@@ -35,36 +74,39 @@ export const getFoodSuggestions = async (req, res) => {
       });
     }
 
-    // Fetch user's saved safe foods to use as inspiration
-    const savedFoods = await SafeFood.find({ userId })
-      .select('name description type temperature mealSize')
-      .sort({ isFavorite: -1, createdAt: -1 })
-      .limit(50)
-      .lean();
+    const [savedFoods, pantryItems] = await Promise.all([
+      SafeFood.find({ userId })
+        .select('name description recipe type temperature mealSize')
+        .sort({ isFavorite: -1, createdAt: -1 })
+        .limit(50)
+        .lean(),
+      PantryItem.find({ userId }).select('name brand').sort({ createdAt: -1 }).limit(150).lean(),
+    ]);
 
-    const savedFoodsContext = savedFoods.length
-      ? savedFoods
-        .map(
-          (f, i) =>
-            `${i + 1}. ${f.name} — ${f.type}, ${f.temperature}${f.description ? ` (${f.description})` : ''
-            }`
-        )
-        .join('\n')
-      : 'The user has not saved any foods yet.';
+    const safeFoodsContext = savedFoods.length
+      ? savedFoods.map(describeSafeFood).join('\n')
+      : 'The user has not saved any safe foods yet.';
+
+    const pantryContext = pantryItems.length
+      ? pantryItems.map((item) => `- ${item.name}${item.brand ? ` (${item.brand})` : ''}`).join('\n')
+      : 'The pantry is empty.';
+
+    const suggestionCount = pantryItems.length && savedFoods.length ? 6 : 8;
 
     const userInput = `
-    Generate 8 safe food ideas with these characteristics:
-    - Meal Volume/Size: ${mealSize}
-    - Avoid these temperatures (if any): ${temperature} (Suggest things OUTSIDE of this temperature if they specified one to avoid, or stick to safe ones.
-      If temperature = 'Hot', do NOT suggest hot foods. Suggest cold/warm/frozen.
-      If temperature = 'Nothing', then anything is fine.)
-    - Food Type Preference: ${foodType}
+The user's answers:
+- Meal volume/size: ${mealSize}
+- Temperature to avoid: ${temperature} (if 'Hot', do not suggest hot foods; if 'Nothing' or 'none', any temperature is fine)
+- Food type preference: ${foodType}
 
-    The user's previously saved safe foods (use these as strong inspiration for style, texture, and comfort level — but suggest NEW foods, do not just repeat these):
-    ${savedFoodsContext}
+The user's saved safe foods:
+${safeFoodsContext}
 
-    Please return a JSON array of 8 items. Each suggestion should feel familiar and comfortable to someone who eats the saved foods listed above. Include a highly detailed, step-by-step recipe/preparation guide for each food so the user knows exactly how to make it.
-    `;
+The user's pantry (food they have at home):
+${pantryContext}
+
+Return safeFoodMatches and exactly ${suggestionCount} suggestions.
+`;
 
     const response = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
@@ -72,31 +114,41 @@ export const getFoodSuggestions = async (req, res) => {
       config: {
         systemInstruction: SYSTEM_PROMPT,
         temperature: 0.7,
-        responseMimeType: "application/json",
-      }
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+      },
     });
 
-    const text = response.text;
-
-    // Parse the JSON safely
-    let suggestions = [];
+    let parsed;
     try {
-      suggestions = JSON.parse(text);
+      parsed = JSON.parse(response.text);
     } catch (parseError) {
-      // Fallback regex cleaning if the model wraps it in Markdown
-      const jsonMatch = text.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        suggestions = JSON.parse(jsonMatch[0]);
-      } else {
-        throw new Error("Could not parse JSON from AI response");
-      }
+      const jsonMatch = response.text.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) throw new Error('Could not parse JSON from AI response');
+      parsed = JSON.parse(jsonMatch[0]);
     }
 
+    // Turn the model's ids back into the user's real safe foods, ignoring anything invented
+    const seen = new Set();
+    const safeFoodMatches = (parsed.safeFoodMatches || [])
+      .map((match) => {
+        const index = parseInt(String(match.id).replace(/\D/g, ''), 10) - 1;
+        const food = savedFoods[index];
+        if (!pantryItems.length || !food || seen.has(index)) return null;
+        seen.add(index);
+        return { ...food, usesPantry: Array.isArray(match.usesPantry) ? match.usesPantry : [] };
+      })
+      .filter(Boolean);
+
+    const suggestions = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
+
+    // "data" stays a plain array so app versions released before the pantry update keep working
     return res.status(200).json({
       success: true,
       data: suggestions,
+      safeFoodMatches,
+      pantryCount: pantryItems.length,
     });
-
   } catch (error) {
     console.error("AI Error:", error);
     return res.status(500).json({
