@@ -22,6 +22,11 @@ const userSchema = new mongoose.Schema(
       enum: ["admin", "user"],
       default: "user",
     },
+    // Food allergies the AI must avoid when suggesting food
+    allergies: {
+      type: [String],
+      default: [],
+    },
 
   },
   { timestamps: true }

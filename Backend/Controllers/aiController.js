@@ -1,10 +1,20 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import SafeFood from '../Models/SafeFood.js';
 import PantryItem from '../Models/PantryItem.js';
+import User from '../Models/User.js';
+import { normalizeAnswers, describeAnswers, buildAllergyMatchers, findAllergens } from '../Helpers/foodAnswers.js';
 
 const SYSTEM_PROMPT = `
 You are a compassionate, gentle food-support assistant for someone who may struggle with eating, sensory needs or executive dysfunction around food.
-You receive the user's answers about how they feel right now, their saved "safe foods" (foods they already trust) and the food they have at home (their pantry).
+You receive the user's answers about how they feel right now, their food allergies, their saved "safe foods" (foods they already trust) and the food they have at home (their pantry).
+
+FOOD ALLERGIES ARE THE MOST IMPORTANT RULE.
+- Never suggest a food that contains any of the user's allergens, in any form (for example a milk allergy rules out cheese, butter, cream and yogurt).
+- Never use an allergen as an ingredient, garnish, topping, oil or optional extra, even if it is in the pantry.
+- Do not include a safe food in safeFoodMatches if it contains an allergen.
+- If you are not sure whether a food is free of an allergen, leave it out.
+
+Each answer may be a choice, "Not sure" (choose gently for them) or "Skipped" (ignore that question).
 
 Your two jobs:
 1. safeFoodMatches: pick the user's saved safe foods that they can make RIGHT NOW with what is in their pantry.
@@ -64,17 +74,12 @@ const describeSafeFood = (food, index) => {
 export const getFoodSuggestions = async (req, res) => {
   try {
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-    const { mealSize, temperature, foodType } = req.body;
     const userId = req.user?.id;
+    // Every question can be answered, marked unsure or skipped, so nothing is required here
+    const answers = normalizeAnswers(req.body);
 
-    if (!mealSize || !temperature || !foodType) {
-      return res.status(400).json({
-        success: false,
-        message: "mealSize, temperature, and foodType are required parameters.",
-      });
-    }
-
-    const [savedFoods, pantryItems] = await Promise.all([
+    const [user, savedFoods, pantryItems] = await Promise.all([
+      User.findById(userId).select('allergies').lean(),
       SafeFood.find({ userId })
         .select('name description recipe type temperature mealSize')
         .sort({ isFavorite: -1, createdAt: -1 })
@@ -91,13 +96,19 @@ export const getFoodSuggestions = async (req, res) => {
       ? pantryItems.map((item) => `- ${item.name}${item.brand ? ` (${item.brand})` : ''}`).join('\n')
       : 'The pantry is empty.';
 
+    const allergies = Array.isArray(user?.allergies) ? user.allergies : [];
+    const allergyMatchers = buildAllergyMatchers(allergies);
+    const allergyContext = allergies.length
+      ? `${allergies.join(', ')}. Nothing you return may contain these.`
+      : 'None listed.';
+
     const suggestionCount = pantryItems.length && savedFoods.length ? 6 : 8;
 
     const userInput = `
+The user's food allergies: ${allergyContext}
+
 The user's answers:
-- Meal volume/size: ${mealSize}
-- Temperature to avoid: ${temperature} (if 'Hot', do not suggest hot foods; if 'Nothing' or 'none', any temperature is fine)
-- Food type preference: ${foodType}
+${describeAnswers(answers)}
 
 The user's saved safe foods:
 ${safeFoodsContext}
@@ -138,9 +149,12 @@ Return safeFoodMatches and exactly ${suggestionCount} suggestions.
         seen.add(index);
         return { ...food, usesPantry: Array.isArray(match.usesPantry) ? match.usesPantry : [] };
       })
-      .filter(Boolean);
+      .filter(Boolean)
+      // Second check on top of the prompt: hide anything that mentions an allergen
+      .filter((food) => findAllergens(food, allergyMatchers).length === 0);
 
-    const suggestions = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
+    const suggestions = (Array.isArray(parsed.suggestions) ? parsed.suggestions : [])
+      .filter((food) => findAllergens(food, allergyMatchers).length === 0);
 
     // "data" stays a plain array so app versions released before the pantry update keep working
     return res.status(200).json({
@@ -148,6 +162,7 @@ Return safeFoodMatches and exactly ${suggestionCount} suggestions.
       data: suggestions,
       safeFoodMatches,
       pantryCount: pantryItems.length,
+      allergies,
     });
   } catch (error) {
     console.error("AI Error:", error);

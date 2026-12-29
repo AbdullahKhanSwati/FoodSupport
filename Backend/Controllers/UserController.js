@@ -168,6 +168,58 @@ export const getUserProfile = async (req, res) => {
   }
 };
 
+// ================= FOOD ALLERGIES =================
+const MAX_ALLERGIES = 30;
+const MAX_ALLERGY_LENGTH = 50;
+
+export const getAllergies = async (req, res) => {
+  try {
+    const user = await User.findById(req.user?.id).select("allergies").lean();
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    return res.status(200).json({ success: true, data: user.allergies || [] });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Could not load your allergies" });
+  }
+};
+
+export const updateAllergies = async (req, res) => {
+  try {
+    const { allergies } = req.body;
+    if (!Array.isArray(allergies)) {
+      return res.status(400).json({ success: false, message: "allergies must be a list" });
+    }
+
+    // Trim, drop empty or overlong entries and remove case-insensitive duplicates
+    const seen = new Set();
+    const cleaned = [];
+    for (const item of allergies) {
+      if (typeof item !== "string") continue;
+      const value = item.replace(/\s+/g, " ").trim();
+      const key = value.toLowerCase();
+      if (!value || value.length > MAX_ALLERGY_LENGTH || seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(value);
+    }
+    if (cleaned.length > MAX_ALLERGIES) {
+      return res.status(400).json({ success: false, message: `You can add up to ${MAX_ALLERGIES} allergies` });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      req.user?.id,
+      { allergies: cleaned },
+      { new: true }
+    ).select("allergies").lean();
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    return res.status(200).json({ success: true, message: "Allergies saved", data: user.allergies });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Could not save your allergies" });
+  }
+};
+
 // ================= UPDATE USER =================
 export const updateUser = async (req, res) => {
   try {
