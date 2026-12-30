@@ -64,6 +64,31 @@ const RESPONSE_SCHEMA = {
   required: ['safeFoodMatches', 'suggestions'],
 };
 
+// Google retired gemini-2.5-flash on Dec 1, 2026. GEMINI_MODEL in Vercel can override the first choice.
+const MODELS = [...new Set([process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.6-flash'])];
+const BUSY_STATUSES = new Set([429, 500, 503, 504]);
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Tries each model twice when Google is busy, then moves on to the next model
+export const generateWithFallback = async (ai, request) => {
+  let lastError;
+  for (const model of MODELS) {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        return await ai.models.generateContent({ ...request, model });
+      } catch (error) {
+        lastError = error;
+        const status = Number(error?.status);
+        console.error(`AI model ${model} attempt ${attempt} failed with status ${status || 'unknown'}`);
+        if (status === 404) break; // model not available: go straight to the next one
+        if (!BUSY_STATUSES.has(status)) throw error;
+        if (attempt === 1) await wait(1500);
+      }
+    }
+  }
+  throw lastError;
+};
+
 const describeSafeFood = (food, index) => {
   const details = [food.type, food.temperature, food.mealSize].filter(Boolean).join(', ');
   const description = food.description ? ` — ${food.description}` : '';
@@ -119,12 +144,10 @@ ${pantryContext}
 Return safeFoodMatches and exactly ${suggestionCount} suggestions.
 `;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+    const response = await generateWithFallback(ai, {
       contents: userInput,
       config: {
         systemInstruction: SYSTEM_PROMPT,
-        temperature: 0.7,
         responseMimeType: 'application/json',
         responseSchema: RESPONSE_SCHEMA,
       },
@@ -166,6 +189,12 @@ Return safeFoodMatches and exactly ${suggestionCount} suggestions.
     });
   } catch (error) {
     console.error("AI Error:", error);
+    if (BUSY_STATUSES.has(Number(error?.status))) {
+      return res.status(503).json({
+        success: false,
+        message: "The food idea service is very busy right now. Please try again in a minute.",
+      });
+    }
     return res.status(500).json({
       success: false,
       message: "Failed to generate AI food suggestions",
